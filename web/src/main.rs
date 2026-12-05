@@ -21,6 +21,23 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use tower_http::{compression::CompressionLayer, services::ServeDir};
 
+#[derive(rust_embed::RustEmbed)]
+#[folder = "static/"]
+struct Assets;
+
+async fn embedded(uri: axum::http::Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { "index.html" } else { path };
+    match Assets::get(path) {
+        Some(f) => Response::builder()
+            .header(header::CONTENT_TYPE, mime_guess::from_path(path).first_or_octet_stream().as_ref())
+            .header(header::CACHE_CONTROL, if path == "index.html" || path == "sw.js" { "no-cache" } else { "public, max-age=3600" })
+            .body(Body::from(f.data.into_owned()))
+            .unwrap(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 #[derive(Clone)]
 struct App {
     yt: Arc<InnerTube>,
@@ -49,7 +66,6 @@ async fn main() {
         .map(|p| (std::env::var("MOCHY_USER").unwrap_or_else(|_| "mochy".into()), p));
     let state = App { yt, lyrics, auth };
 
-    let static_dir = std::env::var("MOCHY_STATIC").unwrap_or_else(|_| "static".into());
     let api = Router::new()
         .route("/home", get(home))
         .route("/search", get(search))
@@ -64,19 +80,26 @@ async fn main() {
         .route("/img", get(img))
         .route("/health", get(|| async { "ok" }));
 
-    let app = Router::new()
-        .nest("/api", api)
-        .route("/stream/:id", get(stream))
-        .fallback_service(ServeDir::new(static_dir).append_index_html_on_directories(true))
+    let mut app = Router::new().nest("/api", api).route("/stream/:id", get(stream));
+    // the web files are baked into the program, unless MOCHY_STATIC points at a folder (handy while editing them)
+    app = match std::env::var("MOCHY_STATIC") {
+        Ok(dir) if !dir.is_empty() => app.fallback_service(ServeDir::new(dir).append_index_html_on_directories(true)),
+        _ => app.fallback(embedded),
+    };
+    let app = app
         .layer(CompressionLayer::new())
         .layer(middleware::from_fn_with_state(state.clone(), guard))
         .with_state(state);
 
-    let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".into());
+    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
-    println!("Mochy Web listening on http://{addr}");
+    println!("Mochy Web listening on http://{addr}  (Ctrl+C to quit)");
+    // double-clicking the exe opens the player, servers set MOCHY_NO_BROWSER=1
+    if std::env::var("MOCHY_NO_BROWSER").is_err() && host == "127.0.0.1" {
+        let _ = open::that(format!("http://127.0.0.1:{port}"));
+    }
     axum::serve(listener, app)
         .with_graceful_shutdown(async { let _ = tokio::signal::ctrl_c().await; })
         .await

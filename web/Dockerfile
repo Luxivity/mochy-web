@@ -9,7 +9,6 @@ FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=build /src/web/target/release/mochy-web /app/mochy-web
-COPY web/static /app/static
-ENV PORT=8080 HOST=0.0.0.0 MOCHY_STATIC=/app/static
+ENV PORT=8080 HOST=0.0.0.0 MOCHY_NO_BROWSER=1
 EXPOSE 8080
 CMD ["/app/mochy-web"]

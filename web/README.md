@@ -4,7 +4,13 @@ The desktop app's backend (`../core`: YouTube Music, lyrics) behind a small web 
 Search, home feed, albums/artists/playlists, queue, radio/autoplay, synced lyrics, likes and playlists (stored in the browser), lock-screen controls, installable as a PWA.
 
 ## Run locally
-    cd web && cargo run --release        # http://localhost:8080
+    cd web && cargo run --release        # opens http://127.0.0.1:8080 in your browser
+
+## Build a single Windows .exe
+1. Install Rust from https://rustup.rs (accept the defaults) and the "Build Tools for Visual Studio" with **Desktop development with C++** ticked.
+2. Double-click `web\build-windows.bat` (or run `cargo build --release` inside `web`).
+3. You get `Mochy.exe`: one file with the player baked in. Double-click it and your browser opens the player; close the console window to quit.
+   It only listens on your own computer unless you set `HOST=0.0.0.0`.
 
 ## Put it on your domain (any VPS with Docker)
 1. Point an A record for e.g. `music.example.com` at the server.
@@ -12,10 +18,10 @@ Search, home feed, albums/artists/playlists, queue, radio/autoplay, synced lyric
        MOCHY_DOMAIN=music.example.com MOCHY_PASSWORD=choose-a-password docker compose -f web/docker-compose.yml up -d --build
    Caddy gets the HTTPS certificate automatically. Sign in with user `mochy` (or `MOCHY_USER`) and your password.
 
-Without Docker: build with `cargo build --release`, run `web/target/release/mochy-web` from the `web` folder (it serves `./static`), and put nginx/Caddy in front of port 8080.
+Without Docker: build with `cargo build --release`, run `HOST=127.0.0.1 MOCHY_NO_BROWSER=1 web/target/release/mochy-web`, and put nginx/Caddy in front of port 8080 (the web files are baked into the binary).
 
 ## Settings (environment variables)
-`PORT` (8080), `HOST` (0.0.0.0), `MOCHY_PASSWORD` (empty = open to everyone), `MOCHY_USER` (mochy), `MOCHY_STATIC` (static folder).
+`PORT` (8080), `HOST` (127.0.0.1; the Docker setup uses 0.0.0.0), `MOCHY_PASSWORD` (empty = open to everyone), `MOCHY_USER` (mochy), `MOCHY_NO_BROWSER` (set to skip opening the browser), `MOCHY_STATIC` (serve files from a folder instead of the baked-in ones).
 
 ## Notes
 - It needs a real server, not static hosting (GitHub Pages, Netlify): the server fetches and relays the audio.
