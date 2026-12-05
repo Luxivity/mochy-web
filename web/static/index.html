@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mochy</title>
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="ambient"></div>
+<div id="corner"><a id="logo" href="#/home" aria-label="Home"></a><button id="toggle" aria-label="Toggle sidebar"></button></div>
+<aside id="rail">
+  <nav id="rail-nav"></nav><div class="div"></div>
+  <div id="rail-pl"></div>
+</aside>
+<main id="view"></main>
+
+<div id="pillwrap">
+  <div id="pill">
+    <div id="chip"></div>
+    <div class="tr"><button id="b-prev" aria-label="Previous"></button><button id="b-play" aria-label="Play or pause"></button><button id="b-next" aria-label="Next"></button></div>
+    <span class="sep"></span>
+    <div class="tr"><button id="b-shuffle" aria-label="Shuffle"></button><button id="b-repeat" aria-label="Repeat"></button><button id="b-queue" aria-label="Queue"></button><button id="b-lyrics" aria-label="Lyrics"></button></div>
+    <div id="prog"><i id="prog-fill"></i></div>
+  </div>
+</div>
+
+<aside id="pane" class="shut">
+  <div class="pane-bg" id="pane-bg"></div>
+  <div class="pane-in">
+    <div class="pane-tabs"><button id="tab-queue">Up next</button><button id="tab-lyrics">Lyrics</button><span style="flex:1"></span><button id="pane-close" aria-label="Close"></button></div>
+    <div id="pane-queue" class="pane-body"></div>
+    <div id="pane-lyrics" class="pane-body hidden"></div>
+  </div>
+</aside>
+<section id="full">
+  <div class="f-bg" id="f-bg"></div><div class="f-shade"></div>
+  <div class="f-top f-hide"><button id="f-close" aria-label="Close player"></button><button id="f-fs" aria-label="Fullscreen"></button></div>
+  <div class="f-body" id="f-body">
+    <div class="f-left">
+      <div class="f-cover" id="f-cover"></div>
+      <div class="f-info"><div class="f-title" id="f-title"></div><div class="f-artist" id="f-artist"></div></div>
+      <div class="f-seek"><span id="f-cur">0:00</span><div id="f-bar"><i id="f-fill"></i></div><span id="f-left">-0:00</span></div>
+      <div class="f-tr f-hide"><button id="f-shuffle" aria-label="Shuffle"></button><button id="f-prev" aria-label="Previous"></button><button id="f-play" class="disc" aria-label="Play or pause"></button><button id="f-next" aria-label="Next"></button><button id="f-repeat" aria-label="Repeat"></button></div>
+    </div>
+    <div class="f-right"><div id="full-lyrics" class="f-scroll"></div><div id="full-queue" class="f-scroll hidden"></div></div>
+  </div>
+  <div class="f-br f-hide"><div class="vol"><button id="f-mute" aria-label="Mute"></button><input id="f-vol" type="range" min="0" max="100" value="100" aria-label="Volume"></div><div class="brr"><span class="lbl">Lyrics</span><button id="f-tab-lyrics" aria-label="Lyrics"></button><span class="lbl">Queue</span><button id="f-tab-queue" aria-label="Queue"></button></div></div>
+</section>
+<div id="toast"></div>
+<audio id="audio" preload="auto"></audio>
+<script src="/icons.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

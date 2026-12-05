@@ -1,0 +1,20 @@
+[package]
+name = "mochy-web"
+version = "0.1.0"
+description = "Mochy as a web app: a small server around mochy-core plus a browser player"
+edition = "2021"
+
+[dependencies]
+mochy-core = { path = "../core" }
+axum = "0.7"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal"] }
+tower-http = { version = "0.6", features = ["fs", "compression-gzip", "set-header"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+futures-util = "0.3"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

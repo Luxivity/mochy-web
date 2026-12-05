@@ -1,0 +1,17 @@
+# From the repo root:  MOCHY_DOMAIN=music.example.com MOCHY_PASSWORD=pick-something docker compose -f web/docker-compose.yml up -d --build
+services:
+  mochy:
+    build: { context: .., dockerfile: web/Dockerfile }
+    restart: unless-stopped
+    environment:
+      MOCHY_PASSWORD: ${MOCHY_PASSWORD:-}
+      MOCHY_USER: ${MOCHY_USER:-mochy}
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    command: caddy reverse-proxy --from ${MOCHY_DOMAIN:?set MOCHY_DOMAIN} --to mochy:8080
+    volumes: [caddy_data:/data]
+    depends_on: [mochy]
+volumes:
+  caddy_data:
