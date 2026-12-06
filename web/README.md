@@ -1,7 +1,7 @@
 # Mochy Web
 
 The desktop app's backend (`../core`: YouTube Music, lyrics) behind a small web server, with a browser player on top.
-Search, home feed, albums/artists/playlists, queue, radio/autoplay, synced lyrics, likes and playlists (stored in the browser), lock-screen controls, installable as a PWA.
+Search, home feed, albums/artists/playlists, queue, radio/autoplay, synced lyrics, likes and playlists (stored in the browser), local audio files, browser EQ, settings, lock-screen controls, installable as a PWA.
 
 ## Run locally
     cd web && cargo run --release        # opens http://127.0.0.1:8080 in your browser
@@ -19,6 +19,12 @@ Search, home feed, albums/artists/playlists, queue, radio/autoplay, synced lyric
    Caddy gets the HTTPS certificate automatically. Sign in with user `mochy` (or `MOCHY_USER`) and your password.
 
 Without Docker: build with `cargo build --release`, run `HOST=127.0.0.1 MOCHY_NO_BROWSER=1 web/target/release/mochy-web`, and put nginx/Caddy in front of port 8080 (the web files are baked into the binary).
+
+## Browser settings
+
+Open Settings from the navigation rail. Browser settings include playback, EQ, lyrics presentation, appearance, data saver, local audio file playback, lyrics-provider selection, and browser-library backups. Preferences and library data stay in that browser; export a JSON backup from **Settings → Storage** before changing browsers or clearing site data.
+
+Device pairing, desktop profiles, local folder scanning, Discord Rich Presence, Last.fm/ListenBrainz scrobbling, remote modules, native animated artwork/video, and desktop update controls require native desktop services and are not available in a browser. Settings mark these limits rather than storing credentials or showing nonfunctional controls.
 
 ## Settings (environment variables)
 `PORT` (8080), `HOST` (127.0.0.1; the Docker setup uses 0.0.0.0), `MOCHY_PASSWORD` (empty = open to everyone), `MOCHY_USER` (mochy), `MOCHY_NO_BROWSER` (set to skip opening the browser), `MOCHY_STATIC` (serve files from a folder instead of the baked-in ones).

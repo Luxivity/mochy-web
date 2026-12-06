@@ -8,8 +8,9 @@ const fmt = (s) => { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 
 // covers always come through the server (/api/img), sized the way the desktop app asks youtube for them
 function cover(u, px = 400) {
   if (!u) return '';
+  if (settings.behavior.dataSaver) px = Math.min(px, 160);
   if (/googleusercontent\.com|ggpht\.com/.test(u)) { const c = u.lastIndexOf('='); if (c > 0) u = `${u.slice(0, c)}=w${px}-h${px}-l90-rj`; }
-  else if (/i\.ytimg\.com\/vi\//.test(u) && px > 480) u = u.slice(0, u.lastIndexOf('/')) + '/hq720.jpg';
+  else if (/i\.ytimg\.com\/vi\//.test(u)) u = u.slice(0, u.lastIndexOf('/')) + (px > 480 ? '/hq720.jpg' : px > 240 ? '/hqdefault.jpg' : '/mqdefault.jpg');
   return '/api/img?u=' + encodeURIComponent(u);
 }
 const bg = (u, px) => { const c = cover(u, px); return c ? `background-image:url('${c}')` : ''; };
@@ -22,16 +23,68 @@ function fixCovers(o) {
   }
   return o;
 }
+function hideExplicitItems(value) {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => !(item && typeof item === 'object' && (
+        (item.kind === 'song' && item.data?.explicit) ||
+        (typeof item.id === 'string' && Array.isArray(item.artists) && item.explicit === true)
+      )))
+      .map(hideExplicitItems);
+  }
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, hideExplicitItems(item)]));
+  }
+  return value;
+}
 const api = async (path) => {
   const r = await fetch('/api' + path);
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || r.statusText);
-  return fixCovers(j);
+  return fixCovers(settings.behavior.hideExplicit ? hideExplicitItems(j) : j);
 };
 const store = {
   get(k, d) { try { return JSON.parse(localStorage.getItem('mochy.' + k)) ?? d; } catch { return d; } },
   set(k, v) { try { localStorage.setItem('mochy.' + k, JSON.stringify(v)); } catch {} },
 };
+const defaultSettings = {
+  eq: { enabled: false, autoPreamp: true, preamp: 0, gains: [0, 0, 0, 0, 0, 0] },
+  playback: { autoplay: true, rememberState: true, pauseOnMute: false, disableAutoSkip: false, skipTimeoutSecs: 12, audioQuality: 'auto' },
+  nowPlaying: { lyricsSize: 1, romanizeLyrics: true, distanceBlur: true, highBloom: true },
+  behavior: { dataSaver: false, hideExplicit: false },
+  appearance: { coverRadius: 14, heroAutoTurn: true, animatedBackgrounds: true, blur: true, blurQuality: 'ultraLow', elementBlur: true, animations: true },
+  profile: { name: '' },
+  advanced: { providerOrder: ['BetterLyrics', 'Unison', 'YouLyPlus', 'LrcRed', 'SimpMusic', 'LrcLib', 'Deezer', 'YouTubeSubtitle', 'YouTubeMusic', 'NetEase', 'QQMusic', 'Kugou', 'YouTubeCaptions'], disabledProviders: [], sourceOrder: false },
+};
+const storedSettings = store.get('settings', {});
+const settings = Object.fromEntries(Object.entries(defaultSettings).map(([group, defaults]) => [
+  group,
+  { ...defaults, ...(storedSettings[group] && typeof storedSettings[group] === 'object' ? storedSettings[group] : {}) },
+]));
+if (!Array.isArray(settings.eq.gains) || settings.eq.gains.length !== 6) settings.eq.gains = defaultSettings.eq.gains.slice();
+if (!Array.isArray(settings.advanced.providerOrder)) settings.advanced.providerOrder = defaultSettings.advanced.providerOrder.slice();
+if (!Array.isArray(settings.advanced.disabledProviders)) settings.advanced.disabledProviders = [];
+const settingValue = (path) => path.split('.').reduce((value, key) => value?.[key], settings);
+function setSetting(path, value) {
+  const keys = path.split('.');
+  let target = settings;
+  for (const key of keys.slice(0, -1)) target = target[key];
+  target[keys[keys.length - 1]] = value;
+  store.set('settings', settings);
+  applySettings();
+}
+function applySettings() {
+  const appearance = settings.appearance;
+  document.documentElement.style.setProperty('--cover-radius', `${Number(appearance.coverRadius) || 0}px`);
+  document.documentElement.style.setProperty('--ambient-blur', appearance.blur ? (appearance.blurQuality === 'high' ? '90px' : appearance.blurQuality === 'low' ? '64px' : '42px') : '0px');
+  document.documentElement.style.setProperty('--lyric-size', String(Number(settings.nowPlaying.lyricsSize) || 1));
+  document.body.classList.toggle('no-motion', !appearance.animations);
+  document.body.classList.toggle('no-blur', !appearance.blur);
+  document.body.classList.toggle('no-lyric-blur', !settings.nowPlaying.distanceBlur);
+  document.body.classList.toggle('no-element-blur', !appearance.elementBlur);
+  document.body.classList.toggle('lyric-bloom', !!settings.nowPlaying.highBloom);
+}
+applySettings();
 let toastT;
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), 2000); }
 const artistNames = (s) => (s.artists || []).map((a) => a.name).join(', ');
@@ -56,7 +109,8 @@ let railOpen = store.get('rail', true);
 function renderRail() {
   const tab = (location.hash || '#/home').split('/')[1] || 'home';
   const n = (name, href, on, label) => `<a class="rb ${on ? 'on' : ''}" href="${href}" title="${label}" aria-label="${label}">${ic(on ? name + 'Filled' : name)}</a>`;
-  $('#rail-nav').innerHTML = n('home', '#/home', tab === 'home', 'Home') + n('library', '#/library', tab === 'library', 'Library') + n('search', '#/search', tab === 'search', 'Search');
+  const settingsTab = `<a class="rb ${tab === 'settings' ? 'on' : ''}" href="#/settings/audiolab" title="Settings" aria-label="Settings">${ic('settings')}</a>`;
+  $('#rail-nav').innerHTML = n('home', '#/home', tab === 'home', 'Home') + n('library', '#/library', tab === 'library', 'Library') + n('search', '#/search', tab === 'search', 'Search') + settingsTab;
   $('#rail-pl').innerHTML = `<a class="pl-dot liked" href="#/liked" title="Liked songs">${ic('heartFilled')}</a>` + playlists.map((p) => `<a class="pl-dot" href="#/pl/${p.id}" title="${esc(p.name)}" style="${p.songs[0] ? bg(p.songs[0].thumbnail, 96) : ''}">${p.songs[0] ? '' : esc(p.name[0]?.toUpperCase() || '?')}</a>`).join('') + `<button class="rb" id="newpl" title="New playlist" aria-label="New playlist">${ic('plus')}</button>`;
   $('#newpl').onclick = newPlaylist;
   $('#rail').classList.toggle('shut', !railOpen); document.body.classList.toggle('norail', !railOpen);
@@ -69,9 +123,83 @@ $('#toggle').onclick = () => { railOpen = !railOpen; store.set('rail', railOpen)
 const audio = $('#audio');
 const P = { queue: [], idx: -1, shuffle: store.get('shuffle', false), repeat: store.get('repeat', 'off'), radioBusy: false, failed: 0 };
 const cur = () => P.queue[P.idx];
-function playList(songs, start = 0) { P.queue = songs.slice(); P.idx = start; load(); }
-function playOne(song) { playList([song], 0); fillRadio(song); }
+const localTracks = new Map();
+let lastPlayerStateSave = 0;
+let restoringPlayerState = false, pendingPosition = 0;
+let loadedAudioTrackId = null;
+function savePlayerState(force = false) {
+  if (restoringPlayerState) return;
+  if (!settings.playback.rememberState || !P.queue.length || !cur()) {
+    localStorage.removeItem('mochy.playerState');
+    return;
+  }
+  if (!force && Date.now() - lastPlayerStateSave < 5000) return;
+  const queue = P.queue.filter((song) => !song.id.startsWith('local:'));
+  const index = queue.findIndex((song) => song.id === cur().id);
+  if (index < 0) {
+    localStorage.removeItem('mochy.playerState');
+    return;
+  }
+  store.set('playerState', {
+    queue,
+    index,
+    position: loadedAudioTrackId === cur().id && Number.isFinite(audio.currentTime) ? audio.currentTime : 0,
+  });
+  lastPlayerStateSave = Date.now();
+}
+function restorePlayerState() {
+  const saved = store.get('playerState', null);
+  if (!settings.playback.rememberState || !saved || !Array.isArray(saved.queue) ||
+      !Number.isInteger(saved.index) || saved.index < 0 || saved.index >= saved.queue.length ||
+      !saved.queue.every((song) => song && typeof song.id === 'string' && !song.id.startsWith('local:'))) return;
+  restoringPlayerState = true;
+  P.queue = saved.queue;
+  P.idx = saved.index;
+  const position = Number(saved.position);
+  pendingPosition = position > 0 && Number.isFinite(position) ? position : 0;
+  renderPill();
+  renderQueue();
+  loadLyrics(cur());
+  mediaSession(cur());
+  restoringPlayerState = false;
+}
+let audioContext = null, audioSource = null, eqFilters = [], eqPreamp = null;
+function ensureAudioGraph() {
+  if (!window.AudioContext && !window.webkitAudioContext) return;
+  if (!audioContext) {
+    const Context = window.AudioContext || window.webkitAudioContext;
+    audioContext = new Context();
+    audioSource = audioContext.createMediaElementSource(audio);
+    eqFilters = [60, 230, 910, 3600, 7500, 14000].map((frequency, index) => {
+      const filter = audioContext.createBiquadFilter();
+      filter.type = index === 0 ? 'lowshelf' : index === 5 ? 'highshelf' : 'peaking';
+      filter.frequency.value = frequency;
+      filter.Q.value = index === 0 || index === 5 ? 0.71 : 1.41;
+      return filter;
+    });
+    eqPreamp = audioContext.createGain();
+    let node = audioSource;
+    for (const filter of eqFilters) { node.connect(filter); node = filter; }
+    node.connect(eqPreamp);
+    eqPreamp.connect(audioContext.destination);
+  }
+  if (audioContext.state === 'suspended') audioContext.resume().catch(() => {});
+  applyAudioSettings();
+}
+function applyAudioSettings() {
+  if (!audioContext || !eqFilters.length) return;
+  const enabled = !!settings.eq.enabled;
+  eqFilters.forEach((filter, index) => {
+    filter.gain.setTargetAtTime(enabled ? Number(settings.eq.gains[index]) || 0 : 0, audioContext.currentTime, 0.03);
+  });
+  const boost = enabled && settings.eq.autoPreamp ? Math.max(0, ...settings.eq.gains.map(Number)) : 0;
+  const preamp = enabled ? Number(settings.eq.preamp) || 0 : 0;
+  eqPreamp.gain.setTargetAtTime(Math.pow(10, (preamp - boost) / 20), audioContext.currentTime, 0.03);
+}
+function playList(songs, start = 0) { pendingPosition = 0; P.queue = songs.slice(); P.idx = start; load(); }
+function playOne(song, forceRadio = false) { playList([song], 0); if (forceRadio || settings.playback.autoplay) fillRadio(song); }
 async function fillRadio(song) {
+  if (song.id.startsWith('local:')) return;
   if (P.radioBusy) return; P.radioBusy = true;
   try {
     const r = await api('/next?videoId=' + encodeURIComponent(song.id));
@@ -84,9 +212,19 @@ async function fillRadio(song) {
 }
 function load() {
   const s = cur(); if (!s) return;
-  audio.src = '/stream/' + encodeURIComponent(s.id);
+  loadedAudioTrackId = null;
+  audio.dataset.songId = s.id;
+  audio.src = localTracks.get(s.id)?.url || '/stream/' + encodeURIComponent(s.id);
+  audio.addEventListener('loadedmetadata', () => { if (cur()?.id === s.id) loadedAudioTrackId = s.id; }, { once: true });
+  if (settings.eq.enabled) ensureAudioGraph();
+  if (pendingPosition > 0 && !localTracks.has(s.id)) {
+    const position = pendingPosition;
+    pendingPosition = 0;
+    audio.addEventListener('loadedmetadata', () => { audio.currentTime = Math.min(position, audio.duration || position); }, { once: true });
+  }
   audio.play().catch(() => {});
   renderPill(); renderQueue(); highlightRows(); loadLyrics(s); mediaSession(s);
+  savePlayerState(true);
   const recent = store.get('recent', []).filter((x) => x.id !== s.id); recent.unshift(s); store.set('recent', recent.slice(0, 30));
 }
 function next(auto) {
@@ -94,9 +232,9 @@ function next(auto) {
   if (auto && P.repeat === 'one') { audio.currentTime = 0; audio.play(); return; }
   let n = P.idx + 1;
   if (P.shuffle && P.queue.length > 1) { do { n = Math.floor(Math.random() * P.queue.length); } while (n === P.idx); }
-  if (n >= P.queue.length) { if (P.repeat === 'all') n = 0; else { fillRadio(cur()); audio.pause(); return; } }
+  if (n >= P.queue.length) { if (P.repeat === 'all') n = 0; else { if (settings.playback.autoplay) fillRadio(cur()); audio.pause(); return; } }
   P.idx = n; load();
-  if (P.queue.length - P.idx < 3) fillRadio(cur());
+  if (settings.playback.autoplay && P.queue.length - P.idx < 3) fillRadio(cur());
 }
 function prev() { if (audio.currentTime > 4 || P.idx <= 0) { audio.currentTime = 0; return; } P.idx--; load(); }
 audio.addEventListener('ended', () => next(true));
@@ -104,13 +242,19 @@ audio.addEventListener('playing', () => { P.failed = 0; $('#b-play').innerHTML =
 audio.addEventListener('pause', () => { $('#b-play').innerHTML = ic('play'); });
 audio.addEventListener('error', () => {
   const s = cur(); if (!s) return;
-  if (P.failed++ < 1) { audio.src = '/stream/' + encodeURIComponent(s.id) + '?r=' + Date.now(); audio.play().catch(() => {}); }
-  else { toast("Couldn't play “" + s.title + "”, skipping"); P.failed = 0; next(true); }
+  if (P.failed++ < 1 && !localTracks.has(s.id)) { audio.src = '/stream/' + encodeURIComponent(s.id) + '?r=' + Date.now(); audio.play().catch(() => {}); }
+  else {
+    toast("Couldn't play “" + s.title + "”");
+    P.failed = 0;
+    if (settings.playback.disableAutoSkip || localTracks.has(s.id)) audio.pause();
+    else next(true);
+  }
 });
 audio.addEventListener('timeupdate', () => {
   const d = audio.duration || cur()?.duration || 0;
   if (!scrubbing && d) $('#prog-fill').style.width = Math.min(100, (audio.currentTime / d) * 100) + '%';
   tickLyrics();
+  savePlayerState();
   if ('mediaSession' in navigator && d && isFinite(d)) { try { navigator.mediaSession.setPositionState({ duration: d, position: Math.min(audio.currentTime, d), playbackRate: 1 }); } catch {} }
 });
 let scrubbing = false;
@@ -120,7 +264,11 @@ let scrubbing = false;
   p.addEventListener('pointermove', (e) => { if (scrubbing) to(e); });
   p.addEventListener('pointerup', (e) => { if (!scrubbing) return; const f = to(e); scrubbing = false; const d = audio.duration || cur()?.duration || 0; if (d) audio.currentTime = f * d; });
 })();
-$('#b-play').onclick = () => { if (!cur()) return; audio.paused ? audio.play() : audio.pause(); };
+$('#b-play').onclick = () => {
+  if (!cur()) return;
+  if (!audio.src || audio.dataset.songId !== cur().id) load();
+  else audio.paused ? audio.play() : audio.pause();
+};
 $('#b-next').onclick = () => next(false);
 $('#b-prev').onclick = prev;
 $('#b-shuffle').onclick = () => { P.shuffle = !P.shuffle; store.set('shuffle', P.shuffle); syncToggles(); };
@@ -137,7 +285,9 @@ function renderPill() {
   $('#chip').onclick = () => s && openFull();
   if (s) {
     document.title = `${s.title} · ${artistNames(s)}`;
-    const a = $('#ambient'); a.style.backgroundImage = `url('${cover(s.thumbnail, 200)}')`; a.classList.add('on');
+    const a = $('#ambient');
+    a.style.backgroundImage = settings.appearance.animatedBackgrounds && s.thumbnail ? `url('${cover(s.thumbnail, 200)}')` : '';
+    a.classList.toggle('on', !!settings.appearance.animatedBackgrounds && !!s.thumbnail);
     $('#pane-bg').style.backgroundImage = `url('${cover(s.thumbnail, 200)}')`;
     if (typeof renderFull === 'function') renderFull();
   }
@@ -176,6 +326,7 @@ $('#b-lyrics').onclick = () => openPane('lyrics');
 $('#tab-queue').onclick = () => openPane('queue', true); $('#tab-lyrics').onclick = () => openPane('lyrics', true);
 $('#pane-close').onclick = closePane;
 function renderQueue() {
+  savePlayerState(true);
   if (paneOpen && paneTab === 'queue') fillQueue($('#pane-queue'));
   if (fullOn && fullTab === 'queue') fillQueue($('#full-queue'));
 }
@@ -210,9 +361,18 @@ function drawLyrics() {
 }
 async function loadLyrics(s) {
   const tok = ++LY.token; LY = { lines: [], synced: false, active: -1, token: tok, provider: '', msg: 'Looking for lyrics…' }; drawLyrics();
+  if (s.id.startsWith('local:')) {
+    LY.msg = 'Lyrics are not looked up for local files.';
+    drawLyrics();
+    return;
+  }
   try {
     const q = new URLSearchParams({ videoId: s.id, title: s.title, artist: artistNames(s), duration: s.duration || -1 });
     if (s.album?.name) q.set('album', s.album.name);
+    if (settings.advanced.sourceOrder) {
+      const providers = settings.advanced.providerOrder.filter((name) => !settings.advanced.disabledProviders.includes(name));
+      q.set('providers', providers.length ? providers.join(',') : 'none');
+    }
     const r = await api('/lyrics?' + q);
     if (tok !== LY.token) return;
     const ly = r.lyrics;
@@ -282,7 +442,11 @@ let fScrub = false;
 })();
 $('#f-vol').value = store.get('vol', 100); audio.volume = $('#f-vol').value / 100;
 $('#f-vol').oninput = (e) => { audio.volume = e.target.value / 100; audio.muted = false; store.set('vol', +e.target.value); $('#f-mute').innerHTML = ic(audio.volume === 0 ? 'mute' : 'volume'); };
-$('#f-mute').onclick = () => { audio.muted = !audio.muted; $('#f-mute').innerHTML = ic(audio.muted ? 'mute' : 'volume'); };
+$('#f-mute').onclick = () => {
+  audio.muted = !audio.muted;
+  $('#f-mute').innerHTML = ic(audio.muted ? 'mute' : 'volume');
+  if (audio.muted && settings.playback.pauseOnMute) audio.pause();
+};
 // the buttons tuck away a few seconds after the pointer stops, while a song plays
 function wake() { const f = $('#full'); f.classList.remove('idle'); clearTimeout(idleT); if (fullOn && !audio.paused) idleT = setTimeout(() => fullOn && !audio.paused && f.classList.add('idle'), 3200); }
 ['pointermove', 'pointerdown', 'keydown', 'touchstart'].forEach((ev) => $('#full').addEventListener(ev, wake, { passive: true }));
@@ -301,7 +465,7 @@ function songMenu(e, song) {
     const b = ev.target.closest('button'); if (!b) return; const a = b.dataset.a;
     if (a === 'next') { P.queue.splice(P.idx + 1, 0, song); toast('Playing next'); renderQueue(); }
     else if (a === 'queue') { P.queue.push(song); toast('Added to queue'); renderQueue(); }
-    else if (a === 'radio') playOne(song);
+    else if (a === 'radio') playOne(song, true);
     else if (a === 'artist') location.hash = '#/artist/' + song.artists[0].id;
     else if (a === 'album') location.hash = '#/album/' + song.album.id;
     else if (a === 'new') newPlaylist(song);
@@ -361,13 +525,241 @@ function hero(items) {
   const go = (k) => { n = k; h.querySelectorAll('.slide').forEach((x, i) => x.classList.toggle('on', i === k)); dots.querySelectorAll('i').forEach((x, i) => x.classList.toggle('on', i === k)); };
   pick.forEach((_, i) => { const d = el(`<i class="${i ? '' : 'on'}"></i>`); d.onclick = (e) => { e.stopPropagation(); go(i); }; dots.appendChild(d); });
   h.appendChild(dots);
-  heroTimer = setInterval(() => { if (!document.body.contains(h)) return clearInterval(heroTimer); go((n + 1) % pick.length); }, 6500);
+  if (settings.appearance.heroAutoTurn && settings.appearance.animations) {
+    heroTimer = setInterval(() => { if (!document.body.contains(h)) return clearInterval(heroTimer); go((n + 1) % pick.length); }, 6500);
+  }
   return h;
 }
 const spinner = () => '<div class="spin"></div>';
 const view = $('#view');
 const fail = (e) => (view.innerHTML = `<div class="err">Something went wrong: ${esc(e.message)}</div>`);
 const shuffled = (a) => { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+// ---------- settings ----------
+const settingsCategories = [
+  ['audiolab', 'Audio Lab'], ['playback', 'Playback'], ['nowplaying', 'Now playing'],
+  ['behavior', 'App behaviour'], ['appearance', 'Customisation'], ['storage', 'Storage'],
+  ['devices', 'Device integration'], ['integrations', 'Integrations'], ['modules', 'Modules'],
+  ['profiles', 'Profiles'], ['local', 'Local music'], ['advanced', 'Advanced'], ['experimental', 'Experimental'],
+];
+const providerDetails = {
+  BetterLyrics: 'Word-by-word lyrics and backing vocals',
+  Unison: 'Community lyrics matched to the video',
+  YouLyPlus: 'Word-by-word lyrics from LyricsPlus',
+  LrcRed: 'Timed lyrics from lrc.red',
+  SimpMusic: 'Lyrics matched to the YouTube video',
+  LrcLib: 'Community synced lyrics',
+  Deezer: 'Deezer synced lyrics',
+  YouTubeSubtitle: 'Uploaded YouTube subtitles',
+  YouTubeMusic: 'YouTube Music lyrics',
+  NetEase: 'Chinese-language lyrics',
+  QQMusic: 'Chinese-language lyrics',
+  Kugou: 'Chinese-language lyrics',
+  YouTubeCaptions: 'Automatic captions, used as a fallback',
+};
+function settingControl(path, title, description, type, options = {}) {
+  const value = settingValue(path);
+  const detail = description ? `<small>${esc(description)}</small>` : '';
+  if (type === 'toggle') {
+    return `<label class="setting-row"><span><strong>${esc(title)}</strong>${detail}</span><input type="checkbox" data-pref="${esc(path)}" ${value ? 'checked' : ''}><i class="switch"></i></label>`;
+  }
+  if (type === 'disabled-toggle') {
+    return `<label class="setting-row unavailable"><span><strong>${esc(title)}</strong>${detail}</span><input type="checkbox" ${value ? 'checked' : ''} disabled><i class="switch"></i></label>`;
+  }
+  if (type === 'range') {
+    const min = options.min ?? 0, max = options.max ?? 100, step = options.step ?? 1;
+    const suffix = options.suffix || '';
+    const binding = options.disabled ? 'disabled' : `data-pref="${esc(path)}" data-suffix="${esc(suffix)}"`;
+    return `<label class="setting-row setting-range ${options.disabled ? 'unavailable' : ''}"><span><strong>${esc(title)}</strong>${detail}</span><span class="range-control"><output>${esc(value)}${esc(suffix)}</output><input type="range" min="${min}" max="${max}" step="${step}" value="${Number(value) || 0}" ${binding}></span></label>`;
+  }
+  if (type === 'select') {
+    const binding = options.disabled ? 'disabled' : `data-pref="${esc(path)}"`;
+    return `<label class="setting-row ${options.disabled ? 'unavailable' : ''}"><span><strong>${esc(title)}</strong>${detail}</span><select ${binding}>${options.values.map(([v, label]) => `<option value="${esc(v)}" ${String(value) === String(v) ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></label>`;
+  }
+  return `<label class="setting-row"><span><strong>${esc(title)}</strong>${detail}</span><input class="setting-text" type="text" maxlength="${options.maxLength || 80}" value="${esc(value || '')}" data-pref="${esc(path)}"></label>`;
+}
+function settingsNote(title, copy, className = '') {
+  return `<div class="settings-note ${className}"><strong>${esc(title)}</strong><p>${esc(copy)}</p></div>`;
+}
+function providerList() {
+  return `<div class="setting-card"><div class="setting-card-title">Lyrics source order</div><p class="setting-help">Sources are checked in this order. Turn off any source you do not want Mochy to query.</p>${settings.advanced.providerOrder.map((name, index) => {
+    const enabled = !settings.advanced.disabledProviders.includes(name);
+    return `<div class="provider-row"><span class="provider-index">${index + 1}</span><span class="provider-name"><strong>${esc(name)}</strong><small>${esc(providerDetails[name] || '')}</small></span><button class="provider-move" data-provider-move="${index},-1" aria-label="Move ${esc(name)} up" ${index === 0 ? 'disabled' : ''}>↑</button><button class="provider-move" data-provider-move="${index},1" aria-label="Move ${esc(name)} down" ${index === settings.advanced.providerOrder.length - 1 ? 'disabled' : ''}>↓</button><input type="checkbox" aria-label="Enable ${esc(name)}" data-provider-enabled="${esc(name)}" ${enabled ? 'checked' : ''}></div>`;
+  }).join('')}</div>`;
+}
+function settingsContent(category) {
+  switch (category) {
+    case 'audiolab':
+      return `<h2>Audio Lab</h2><p class="settings-intro">Shape audio in this browser using its built-in equalizer.</p><div class="setting-card">
+        ${settingControl('eq.enabled', 'Enable equalizer', 'Applies six filters to browser playback.', 'toggle')}
+        ${settingControl('eq.autoPreamp', 'Auto-preamp', 'Automatically reduces gain to help prevent clipping.', 'toggle')}
+        ${[60, 230, 910, 3600, 7500, 14000].map((freq, i) => settingControl(`eq.gains.${i}`, `${freq >= 1000 ? (freq / 1000) + ' kHz' : freq + ' Hz'}`, 'Filter gain', 'range', { min: -12, max: 12, step: 0.5, suffix: ' dB' })).join('')}
+        ${settingControl('eq.preamp', 'Preamp', 'Additional output gain before playback.', 'range', { min: -12, max: 12, step: 0.5, suffix: ' dB' })}
+      </div>${settingsNote('Audio quality', 'The server currently chooses the stream format. Browser playback quality selection is not exposed yet.')}${settingControl('playback.audioQuality', 'Preferred audio quality', 'Unavailable until the stream endpoint supports a quality override.', 'select', { values: [['auto', 'Auto'], ['high', 'High'], ['low', 'Low']], disabled: true })}`;
+    case 'playback':
+      return `<h2>Playback</h2><div class="setting-card">
+        ${settingControl('playback.autoplay', 'Autoplay', 'Continue with radio recommendations when the queue ends.', 'toggle')}
+          ${settingControl('playback.rememberState', 'Save last state', 'Restore your queue and position when this browser opens Mochy again.', 'toggle')}
+        ${settingControl('playback.pauseOnMute', 'Pause when muted', 'Pause playback when you mute the full-screen player.', 'toggle')}
+        ${settingControl('playback.disableAutoSkip', "Don't skip on failure", 'Pause instead of moving on after a track cannot play.', 'toggle')}
+        ${settingControl('playback.skipTimeoutSecs', 'Skip timeout', 'Stream recovery currently uses a fixed timeout.', 'range', { min: 5, max: 30, step: 1, suffix: ' s', disabled: true })}
+      </div>${settingsNote('Transition', 'Crossfade and silence trimming require a native audio mixer. Browser playback stays gapless where the browser supports it.')}`;
+    case 'nowplaying':
+      return `<h2>Now playing</h2><div class="setting-card">
+        ${settingControl('nowPlaying.lyricsSize', 'Lyrics text size', 'Changes the size of synchronized lyrics.', 'range', { min: 0.8, max: 1.35, step: 0.05, suffix: '×' })}
+        ${settingControl('nowPlaying.distanceBlur', 'Distance blur', 'Soften inactive lyrics lines.', 'toggle')}
+        ${settingControl('nowPlaying.highBloom', 'High quality bloom', 'Add a soft glow to the active lyric line.', 'toggle')}
+        ${settingControl('nowPlaying.romanizeLyrics', 'Romanise lyrics', 'Romanisation requires the desktop transliteration engine and is not available in the browser yet.', 'disabled-toggle')}
+      </div>${settingsNote('Artwork', 'Animated Apple Music canvases and YouTube video backgrounds are native desktop features and are not available in this browser build.')}`;
+    case 'behavior':
+      return `<h2>App behaviour</h2><div class="setting-card">
+        ${settingControl('behavior.dataSaver', 'Data saver', 'Use smaller artwork thumbnails to reduce image traffic.', 'toggle')}
+        ${settingControl('behavior.hideExplicit', 'Hide explicit songs', 'Filter explicit tracks from home, search, albums and playlists.', 'toggle')}
+      </div>${settingsNote('Background restriction', 'Browsers control background playback and resource use; the desktop process-level setting has no browser equivalent.')}`;
+    case 'appearance':
+      return `<h2>Customisation</h2><div class="setting-card">
+        ${settingControl('appearance.coverRadius', 'Cover rounding', 'Artwork corner radius.', 'range', { min: 0, max: 24, step: 2, suffix: ' px' })}
+        ${settingControl('appearance.heroAutoTurn', 'Auto-advance Home hero', 'Automatically rotate featured items.', 'toggle')}
+        ${settingControl('appearance.animatedBackgrounds', 'Animated ambient backdrop', 'Show the current cover as the page background.', 'toggle')}
+        ${settingControl('appearance.blur', 'Blur', 'Enable the ambient and glass blur effects.', 'toggle')}
+        ${settingControl('appearance.blurQuality', 'Blur quality', 'Choose the strength of the ambient artwork blur.', 'select', { values: [['ultraLow', 'Ultra low'], ['low', 'Low'], ['high', 'High']] })}
+        ${settingControl('appearance.elementBlur', 'Soft blur on lyrics', 'Soften inactive lyric lines.', 'toggle')}
+        ${settingControl('appearance.animations', 'Animations', 'Enable interface transitions and hero motion.', 'toggle')}
+      </div>`;
+    case 'storage':
+      return `<h2>Storage</h2>${settingsNote('Browser storage', `Likes, playlists, recent plays and preferences stay in this browser. Current library: ${liked.length} liked songs, ${playlists.length} playlists.`, 'storage-note')}
+        <div class="setting-actions"><button class="btn" data-action="export">Export browser backup (.json)</button><button class="btn g" data-action="import">Import browser backup (.json)</button><button class="btn g" data-action="clear-recent">Clear recently played</button><button class="btn danger" data-action="reset-settings">Reset settings</button></div><input id="backup-file" class="hidden" type="file" accept="application/json,.json">`;
+    case 'devices':
+      return `<h2>Device integration</h2>${settingsNote('Native-only feature', 'The desktop Mochy Link pairs nearby phones over local-network discovery and a signed protocol. A browser page cannot provide the required background discovery or native device permissions.')} ${settingsNote('Available here', 'This web player supports browser Media Session controls and lock-screen metadata when your browser and operating system provide them.')}`;
+    case 'integrations':
+      return `<h2>Integrations</h2>${settingsNote('Native-only integrations', 'Discord Rich Presence, Last.fm scrobbling and ListenBrainz sign-in are managed by desktop background services. They are not connected in Mochy Web, so this page will not collect or store integration tokens.')}`;
+    case 'modules':
+      return `<h2>Modules</h2>${settingsNote('Modules are unavailable in Mochy Web', 'Desktop modules can run remote search, stream, lyrics and metadata providers. Adding arbitrary remote modules to a hosted web server requires a separate server-side security and account model.')}`;
+    case 'profiles':
+      return `<h2>Profiles</h2><div class="setting-card">${settingControl('profile.name', 'Profile name', 'A display name for this browser profile.', 'text', { maxLength: 32 })}</div>${settingsNote('Single browser profile', 'Desktop profiles isolate libraries and protect them with passcodes. Mochy Web currently keeps one library per browser; use separate browser profiles for separate listeners.')}`;
+    case 'local':
+      return `<h2>Local music</h2><div class="setting-actions"><button class="btn" data-action="pick-local">${ic('music')} Choose audio files</button><input id="local-files" class="hidden" type="file" accept="audio/*,.flac,.m4a,.mp3,.ogg,.wav" multiple></div>${settingsNote('Local playback', 'Selected files play in this tab only and are not uploaded. The browser does not grant Mochy access to scan folders or keep a persistent local music index.')}`;
+    case 'advanced':
+      return `<h2>Advanced</h2><div class="setting-card">${settingControl('advanced.sourceOrder', 'Use my source order', 'Use the order below when selecting lyrics providers.', 'toggle')}</div>${settings.advanced.sourceOrder ? providerList() : settingsNote('Lyrics sources', 'Enable “Use my source order” to choose and reorder the providers used for lyrics.')}${settingsNote('Updates & diagnostics', 'Web app updates are delivered with the server deployment. The desktop auto-updater and native diagnostics are not available in the browser.')}`;
+    case 'experimental':
+      return `<h2>Experimental</h2>${settingsNote('No web experiments available', 'Desktop onboarding and experimental native rendering options are not part of this browser build.')}`;
+    default:
+      return '<h2>Settings</h2>';
+  }
+}
+function renderSettings(category = 'audiolab') {
+  if (!settingsCategories.some(([id]) => id === category)) category = 'audiolab';
+  view.innerHTML = `<section class="settings-page"><header class="settings-header"><div><div class="k">MOCHY WEB</div><h1>Settings</h1></div><a class="btn g" href="#/home">Done</a></header><div class="settings-layout"><aside class="settings-sidebar"><label class="settings-search">${ic('search')}<input id="settings-search" type="search" placeholder="Find a category"></label><nav>${settingsCategories.map(([id, label]) => `<a class="settings-category ${id === category ? 'on' : ''}" href="#/settings/${id}" data-category-label="${esc(label.toLowerCase())}">${ic(id === category ? 'settings' : 'chevron')}<span>${esc(label)}</span></a>`).join('')}</nav></aside><div class="settings-content">${settingsContent(category)}</div></div></section>`;
+  const search = $('#settings-search');
+  search.oninput = () => {
+    const term = search.value.trim().toLowerCase();
+    view.querySelectorAll('.settings-category').forEach((item) => { item.hidden = !!term && !item.dataset.categoryLabel.includes(term); });
+  };
+  view.querySelectorAll('[data-pref]').forEach((input) => {
+    const eventName = input.type === 'range' ? 'input' : 'change';
+    input.addEventListener(eventName, () => {
+      const path = input.dataset.pref;
+      const value = input.type === 'checkbox' ? input.checked : input.type === 'range' ? Number(input.value) : input.value;
+      setSetting(path, value);
+      if (path === 'playback.rememberState') savePlayerState(true);
+      if (path === 'advanced.sourceOrder') renderSettings('advanced');
+      if (input.type === 'range') input.closest('.setting-row').querySelector('output').textContent = `${input.value}${input.dataset.suffix || ''}`;
+      if (path.startsWith('eq.')) {
+        if (settings.eq.enabled) ensureAudioGraph();
+        else applyAudioSettings();
+      }
+      if (path.startsWith('appearance.') || path.startsWith('behavior.')) renderPill();
+    });
+  });
+  view.querySelectorAll('[data-provider-enabled]').forEach((input) => {
+    input.onchange = () => {
+      const name = input.dataset.providerEnabled;
+      settings.advanced.disabledProviders = input.checked
+        ? settings.advanced.disabledProviders.filter((item) => item !== name)
+        : [...new Set([...settings.advanced.disabledProviders, name])];
+      store.set('settings', settings);
+    };
+  });
+  view.querySelectorAll('[data-provider-move]').forEach((button) => {
+    button.onclick = () => {
+      const [index, offset] = button.dataset.providerMove.split(',').map(Number);
+      const next = index + offset;
+      if (next < 0 || next >= settings.advanced.providerOrder.length) return;
+      [settings.advanced.providerOrder[index], settings.advanced.providerOrder[next]] = [settings.advanced.providerOrder[next], settings.advanced.providerOrder[index]];
+      store.set('settings', settings);
+      renderSettings('advanced');
+    };
+  });
+  view.querySelector('[data-action="export"]')?.addEventListener('click', exportBackup);
+  view.querySelector('[data-action="import"]')?.addEventListener('click', () => $('#backup-file').click());
+  view.querySelector('#backup-file')?.addEventListener('change', importBackup);
+  view.querySelector('[data-action="clear-recent"]')?.addEventListener('click', () => {
+    if (!confirm('Clear recently played songs from this browser?')) return;
+    store.set('recent', []);
+    toast('Recently played cleared');
+    renderSettings('storage');
+  });
+  view.querySelector('[data-action="reset-settings"]')?.addEventListener('click', () => {
+    if (!confirm('Reset Mochy Web settings to their defaults? Your likes and playlists will be kept.')) return;
+    for (const [group, defaults] of Object.entries(defaultSettings)) settings[group] = JSON.parse(JSON.stringify(defaults));
+    store.set('settings', settings);
+    applySettings();
+    toast('Settings reset');
+    renderSettings('audiolab');
+  });
+  view.querySelector('[data-action="pick-local"]')?.addEventListener('click', () => $('#local-files').click());
+  view.querySelector('#local-files')?.addEventListener('change', playLocalFiles);
+}
+function exportBackup() {
+  const data = {};
+  for (const key of ['settings', 'liked', 'playlists', 'recent', 'shuffle', 'repeat', 'vol', 'rail']) data[key] = store.get(key, null);
+  const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), data }, null, 2)], { type: 'application/json' });
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = 'mochy-web-backup.json';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Backup exported');
+}
+async function importBackup(event) {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    if (backup?.version !== 1 || !backup.data || typeof backup.data !== 'object' ||
+        !Array.isArray(backup.data.liked) || !Array.isArray(backup.data.playlists) ||
+        ('recent' in backup.data && !Array.isArray(backup.data.recent)) ||
+        !backup.data.settings || typeof backup.data.settings !== 'object') {
+      throw new Error('This is not a valid Mochy Web backup.');
+    }
+    if (backup.data.playlists.some((playlist) => !playlist || typeof playlist.id !== 'string' || typeof playlist.name !== 'string' || !Array.isArray(playlist.songs))) {
+      throw new Error('The backup contains an invalid playlist.');
+    }
+    for (const key of ['settings', 'liked', 'playlists', 'recent', 'shuffle', 'repeat', 'vol', 'rail']) {
+      if (key in backup.data) localStorage.setItem('mochy.' + key, JSON.stringify(backup.data[key]));
+    }
+    toast('Backup imported. Reloading…');
+    setTimeout(() => location.reload(), 500);
+  } catch (error) {
+    toast(error instanceof SyntaxError ? 'The backup file is not valid JSON.' : error.message || 'Could not import that backup.');
+  } finally {
+    event.target.value = '';
+  }
+}
+function playLocalFiles(event) {
+  const tracks = [...(event.target.files || [])].map((file) => {
+    const id = `local:${crypto.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2)}`;
+    const track = { id, title: file.name.replace(/\.[^.]+$/, ''), artists: [{ name: 'Local file' }], duration: null, thumbnail: '', explicit: false };
+    localTracks.set(id, { file, url: URL.createObjectURL(file) });
+    return track;
+  });
+  if (tracks.length) {
+    playList(tracks);
+    toast(`Playing ${tracks.length} local file${tracks.length === 1 ? '' : 's'}`);
+  }
+  event.target.value = '';
+}
 
 // ---------- pages ----------
 const pages = {
@@ -462,6 +854,7 @@ const pages = {
   },
   liked() { localList('Liked songs', liked, null); },
   pl(id) { const p = playlists.find((x) => x.id === id); if (!p) return (view.innerHTML = '<p class="muted">Playlist not found.</p>'); localList(p.name, p.songs, p); },
+  settings(category) { renderSettings(category); },
 };
 function localList(title, songs, pl) {
   view.innerHTML = `<h1>${esc(title)}</h1><p class="sub">${songs.length} songs · saved in this browser</p><div class="acts" style="display:flex;gap:8px;margin:14px 0 18px"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button>${pl ? '<button class="btn g" id="rn">Rename</button><button class="btn g" id="dl">Delete</button>' : ''}</div><div class="rows" id="rows"></div>`;
@@ -480,5 +873,5 @@ async function route() {
   try { await fn(rest.join('/')); } catch (e) { if (tok === navToken) fail(e); }
 }
 addEventListener('hashchange', route);
-syncToggles(); renderPill(); route();
+restorePlayerState(); syncToggles(); renderPill(); route();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

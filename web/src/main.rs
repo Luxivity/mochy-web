@@ -215,7 +215,28 @@ struct LyricsQ {
     duration: Option<i64>,
     #[serde(rename = "browseId")]
     browse_id: Option<String>,
+    providers: Option<String>,
 }
+
+fn lyrics_providers(requested: Option<&str>) -> Vec<LyricsProvider> {
+    let Some(requested) = requested else {
+        return LyricsProvider::DEFAULT_ORDER.to_vec();
+    };
+    if requested == "none" {
+        return Vec::new();
+    }
+
+    let mut providers = Vec::new();
+    for name in requested.split(',') {
+        if let Some(provider) = LyricsProvider::from_str(name) {
+            if !providers.contains(&provider) {
+                providers.push(provider);
+            }
+        }
+    }
+    providers
+}
+
 async fn lyrics_handler(State(a): State<App>, Query(q): Query<LyricsQ>) -> ApiResult {
     let song = SongItem {
         id: q.video_id,
@@ -229,7 +250,7 @@ async fn lyrics_handler(State(a): State<App>, Query(q): Query<LyricsQ>) -> ApiRe
         source: None,
     };
     let query = LyricsQuery::from_song(&song, q.duration, q.browse_id);
-    let providers = LyricsProvider::DEFAULT_ORDER.to_vec();
+    let providers = lyrics_providers(q.providers.as_deref());
     let out = a.lyrics.lyrics(query, &providers, false).await;
     ok(json!({ "lyrics": out.best }))
 }
@@ -332,7 +353,31 @@ async fn img(State(a): State<App>, Query(q): Query<ImgQ>) -> Response {
                 Err(_) => StatusCode::BAD_GATEWAY.into_response(),
             }
         }
+
         Ok(r) => StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY).into_response(),
         Err(_) => StatusCode::BAD_GATEWAY.into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lyrics_providers;
+    use mochy_core::lyrics::models::LyricsProvider;
+
+    #[test]
+    fn lyrics_provider_filter_preserves_order_and_removes_duplicates() {
+        assert_eq!(
+            lyrics_providers(Some("LrcLib,BetterLyrics,LrcLib,unknown")),
+            vec![LyricsProvider::LrcLib, LyricsProvider::BetterLyrics]
+        );
+    }
+
+    #[test]
+    fn lyrics_provider_filter_distinguishes_default_from_none() {
+        assert_eq!(
+            lyrics_providers(None),
+            LyricsProvider::DEFAULT_ORDER.to_vec()
+        );
+        assert!(lyrics_providers(Some("none")).is_empty());
     }
 }
