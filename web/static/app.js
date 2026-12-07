@@ -454,13 +454,18 @@ audio.addEventListener('play', () => { syncFullState(); wake(); }); audio.addEve
 audio.addEventListener('timeupdate', fullTime); audio.addEventListener('loadedmetadata', fullTime);
 
 // ---------- menus ----------
-function closeMenu() { document.querySelectorAll('.menu').forEach((m) => m.remove()); }
+function closeMenu() { document.querySelectorAll('.menu, .menu-scrim').forEach((m) => m.remove()); }
 document.addEventListener('click', closeMenu);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
 function songMenu(e, song) {
   e.stopPropagation(); closeMenu();
-  const m = el(`<div class="menu"><button data-a="next">Play next</button><button data-a="queue">Add to queue</button><button data-a="radio">Start radio</button>${song.artists?.[0]?.id ? '<button data-a="artist">Go to artist</button>' : ''}${song.album?.id ? '<button data-a="album">Go to album</button>' : ''}<hr><button data-a="new">+ New playlist with this</button>${playlists.map((p) => `<button data-pl="${p.id}">Add to ${esc(p.name)}</button>`).join('')}</div>`);
-  const r = e.currentTarget.getBoundingClientRect();
-  m.style.top = Math.max(8, Math.min(r.bottom, innerHeight - 360)) + 'px'; m.style.left = Math.max(8, Math.min(r.left - 170, innerWidth - 230)) + 'px';
+  const item = (action, glyph, label) => `<button class="menu-item" role="menuitem" data-a="${action}">${ic(glyph)}<span>${esc(label)}</span></button>`;
+  const links = [
+    song.album?.id ? item('album', 'album', 'View album') : '',
+    song.artists?.[0]?.id ? item('artist', 'artist', 'View artist') : '',
+  ].join('');
+  const scrim = el('<div class="menu-scrim"></div>');
+  const m = el(`<div class="menu" role="menu" aria-label="Song actions"><div class="menu-primary">${item('next', 'playlistPlay', 'Play next')}${item('queue', 'queueMusic', 'Add to queue')}</div><div class="menu-group">${item('radio', 'radio', 'Start radio')}${links}</div><div class="menu-group">${item('new', 'plus', 'New playlist with this')}${playlists.map((p) => `<button class="menu-item" role="menuitem" data-pl="${esc(p.id)}">${ic('playlistAdd')}<span>${esc(p.name)}</span></button>`).join('')}</div></div>`);
   m.onclick = (ev) => {
     const b = ev.target.closest('button'); if (!b) return; const a = b.dataset.a;
     if (a === 'next') { P.queue.splice(P.idx + 1, 0, song); toast('Playing next'); renderQueue(); }
@@ -471,15 +476,24 @@ function songMenu(e, song) {
     else if (a === 'new') newPlaylist(song);
     else if (b.dataset.pl) { const p = playlists.find((x) => x.id === b.dataset.pl); if (!p.songs.some((s) => s.id === song.id)) p.songs.push(song); savePlaylists(); toast('Added to ' + p.name); }
   };
+  document.body.appendChild(scrim);
   document.body.appendChild(m);
+  const bounds = m.getBoundingClientRect();
+  const anchor = e.currentTarget.getBoundingClientRect();
+  let left = e.type === 'contextmenu' ? e.clientX : anchor.left < innerWidth / 2 ? anchor.left : anchor.right - bounds.width;
+  let top = e.type === 'contextmenu' ? e.clientY + 8 : anchor.bottom + 8;
+  if (top + bounds.height > innerHeight - 16) top = e.type === 'contextmenu' ? e.clientY - bounds.height - 8 : anchor.top - bounds.height - 8;
+  m.style.left = Math.max(16, Math.min(left, innerWidth - bounds.width - 16)) + 'px';
+  m.style.top = Math.max(16, Math.min(top, innerHeight - bounds.height - 16)) + 'px';
 }
 
 // ---------- rendering helpers ----------
 function songRow(song, list, i, o = {}) {
-  const r = el(`<div class="tr2" data-id="${esc(song.id)}">${o.rank ? `<div class="rank">${i + 1}</div>` : ''}${o.num ? `<div class="n">${i + 1}</div>` : ''}<div class="cv" style="${bg(song.thumbnail, 128)}"></div><div class="m"><div class="t">${esc(song.title)}${song.explicit ? ' <span class="muted" title="Explicit">🅴</span>' : ''}</div><div class="s">${esc(artistNames(song))}${song.album && o.album ? ' · ' + esc(song.album.name) : ''}</div></div><div class="acts"><button class="ib heart ${isLiked(song.id) ? 'on' : ''}" data-heart="${esc(song.id)}" aria-label="Like">${ic(isLiked(song.id) ? 'heartFilled' : 'heart')}</button><button class="ib" data-more aria-label="More">${ic('more')}</button></div>${o.dur && song.duration ? `<div class="d">${fmt(song.duration)}</div>` : ''}</div>`);
+  const r = el(`<div class="tr2" data-id="${esc(song.id)}">${o.rank ? `<div class="rank">${i + 1}</div>` : ''}${o.num ? `<div class="n">${i + 1}</div>` : ''}<div class="cv" style="${bg(song.thumbnail, 128)}"></div><div class="m"><div class="t">${esc(song.title)}${song.explicit ? ' <span class="muted" title="Explicit">🅴</span>' : ''}</div><div class="s">${esc(artistNames(song))}${song.album && o.album ? ' · ' + esc(song.album.name) : ''}</div></div><div class="acts"><button class="ib heart ${isLiked(song.id) ? 'on' : ''}" data-heart="${esc(song.id)}" aria-label="Like">${ic(isLiked(song.id) ? 'heartFilled' : 'heart')}</button><button class="ib" data-more aria-label="More options" title="More options">${ic('more')}</button></div>${o.dur && song.duration ? `<div class="d">${fmt(song.duration)}</div>` : ''}</div>`);
   r.onclick = () => (o.single ? playOne(song) : playList(list, i));
   r.querySelector('.heart').onclick = (e) => { e.stopPropagation(); toggleLike(song); };
   r.querySelector('[data-more]').onclick = (e) => songMenu(e, song);
+  r.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, song); };
   return r;
 }
 function highlightRows() { document.querySelectorAll('.tr2[data-id]').forEach((r) => r.classList.toggle('cur', r.dataset.id === cur()?.id)); }
@@ -499,6 +513,7 @@ function itemCard(it) {
     if (kind === 'album' && e.target.closest('.pb')) { e.stopPropagation(); api('/album/' + d.browseId).then((a) => playList(a.songs.map((s) => ({ ...s, thumbnail: s.thumbnail || a.album.thumbnail })), 0)).catch((x) => toast(x.message)); return; }
     location.hash = itemHref(it);
   };
+  if (kind === 'song') c.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, d); };
   return c;
 }
 function shelf(section) {
@@ -519,6 +534,7 @@ function hero(items) {
     const d = it.data; const href = itemHref(it);
     const s = el(`<div class="slide ${i ? '' : 'on'}"><div class="bg" style="${bg(d.thumbnail, 300)}"></div><div class="shade"></div><div class="art" style="${bg(d.thumbnail, 600)}"></div><div class="txt"><div class="kick">${esc(it.kind === 'song' ? 'Song' : it.kind)}</div><h2>${esc(d.title)}</h2><p>${esc(itemSub(it).replace(/^(Album|Playlist) · /, ''))}</p><span class="btn">${ic('play')} ${it.kind === 'song' ? 'Play' : 'Open'}</span></div></div>`);
     s.onclick = () => (it.kind === 'song' ? playOne(d) : (location.hash = href));
+    if (it.kind === 'song') s.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, d); };
     h.appendChild(s);
   });
   const dots = el('<div class="dots"></div>'); let n = 0;
