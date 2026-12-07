@@ -7,6 +7,9 @@ Built using the original Mochy desktop project's Rust backend and `mochy-core`, 
 > [!NOTE]
 > Mochy Web is an independent web implementation of Mochy Desktop. It is not a separate official product and is not independently endorsed by the original Mochy developers.
 
+> [!DISCLAIMER]
+> Mochy Web is currently a self host only project so it does require you to have/own a vps (there are no plans on making this available globally through a domain)
+
 ## ✨ Features
 
 - **Home Feed** – Browse the YouTube Music home feed.
