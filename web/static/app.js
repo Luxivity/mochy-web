@@ -104,6 +104,7 @@ function toggleLike(song) {
   store.set('liked', liked);
   document.querySelectorAll(`[data-heart="${song.id}"]`).forEach((b) => { b.classList.toggle('on', isLiked(song.id)); b.innerHTML = ic(isLiked(song.id) ? 'heartFilled' : 'heart'); });
 }
+const pinnedFirst = () => [...playlists].sort((a, b) => !!b.pinned - !!a.pinned);
 function savePlaylists() { store.set('playlists', playlists); renderRail(); }
 let railOpen = store.get('rail', true);
 function renderRail() {
@@ -111,12 +112,13 @@ function renderRail() {
   const n = (name, href, on, label) => `<a class="rb ${on ? 'on' : ''}" href="${href}" title="${label}" aria-label="${label}">${ic(on ? name + 'Filled' : name)}</a>`;
   const settingsTab = `<a class="rb ${tab === 'settings' ? 'on' : ''}" href="#/settings/audiolab" title="Settings" aria-label="Settings">${ic('settings')}</a>`;
   $('#rail-nav').innerHTML = n('home', '#/home', tab === 'home', 'Home') + n('library', '#/library', tab === 'library', 'Library') + n('search', '#/search', tab === 'search', 'Search') + settingsTab;
-  $('#rail-pl').innerHTML = `<a class="pl-dot liked" href="#/liked" title="Liked songs">${ic('heartFilled')}</a>` + playlists.map((p) => `<a class="pl-dot" href="#/pl/${p.id}" title="${esc(p.name)}" style="${p.songs[0] ? bg(p.songs[0].thumbnail, 96) : ''}">${p.songs[0] ? '' : esc(p.name[0]?.toUpperCase() || '?')}</a>`).join('') + `<button class="rb" id="newpl" title="New playlist" aria-label="New playlist">${ic('plus')}</button>`;
+  $('#rail-pl').innerHTML = `<a class="pl-dot liked" data-pl="liked" href="#/liked" title="Liked songs">${ic('heartFilled')}</a>` + pinnedFirst().map((p) => `<a class="pl-dot" data-pl="${esc(p.id)}" href="#/pl/${p.id}" title="${esc(p.name)}" style="${p.songs[0] ? bg(p.songs[0].thumbnail, 96) : ''}">${p.songs[0] ? '' : esc(p.name[0]?.toUpperCase() || '?')}</a>`).join('') + `<button class="rb" id="newpl" title="New playlist" aria-label="New playlist">${ic('plus')}</button>`;
   $('#newpl').onclick = newPlaylist;
+  $('#rail-pl').querySelectorAll('[data-pl]').forEach((a) => { a.oncontextmenu = (e) => { e.preventDefault(); ownMenu(e, playlists.find((x) => x.id === a.dataset.pl) || null); }; });
   $('#rail').classList.toggle('shut', !railOpen); document.body.classList.toggle('norail', !railOpen);
   $('#toggle').innerHTML = ic(railOpen ? 'sidebar' : 'sidebarExpand');
 }
-function newPlaylist(song) { const name = prompt('Playlist name'); if (!name) return; playlists.push({ id: Date.now().toString(36), name, songs: song && song.id ? [song] : [] }); savePlaylists(); toast('Playlist created'); }
+function newPlaylist(song) { const name = prompt('Playlist name'); if (!name) return; playlists.push({ id: Date.now().toString(36), name, songs: Array.isArray(song) ? song : song && song.id ? [song] : [] }); savePlaylists(); toast('Playlist created'); }
 $('#toggle').onclick = () => { railOpen = !railOpen; store.set('rail', railOpen); renderRail(); };
 
 // ---------- player ----------
@@ -336,6 +338,7 @@ function fillQueue(l) {
   P.queue.forEach((s, i) => {
     const r = el(`<div class="tr2 ${i === P.idx ? 'cur' : ''}"><div class="cv" style="${bg(s.thumbnail, 96)}"></div><div class="m"><div class="t">${esc(s.title)}</div><div class="s">${esc(artistNames(s))}</div></div><div class="acts"><button class="ib" aria-label="Remove">${ic('close')}</button></div></div>`);
     r.onclick = () => { P.idx = i; load(); };
+    r.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, s, { at: i }); };
     r.querySelector('button').onclick = (e) => { e.stopPropagation(); P.queue.splice(i, 1); if (i < P.idx) P.idx--; else if (i === P.idx) { if (P.queue.length) load(); else audio.pause(); } renderQueue(); };
     l.appendChild(r);
   });
@@ -454,37 +457,179 @@ audio.addEventListener('play', () => { syncFullState(); wake(); }); audio.addEve
 audio.addEventListener('timeupdate', fullTime); audio.addEventListener('loadedmetadata', fullTime);
 
 // ---------- menus ----------
-function closeMenu() { document.querySelectorAll('.menu, .menu-scrim').forEach((m) => m.remove()); }
+// the one sheet every right click opens, like the desktop app's: big cards up top, groups of rows under, sub views in the same panel
+let menuBack = null;
+function closeMenu() { document.querySelectorAll('.menu, .menu-scrim').forEach((m) => m.remove()); menuBack = null; }
 document.addEventListener('click', closeMenu);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
-function songMenu(e, song) {
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') (menuBack ? menuBack() : closeMenu()); });
+const songMenu = (e, song, ctx = {}) => sheet(e, { k: 'song', d: song, ...ctx });
+const itemMenu = (e, it) => sheet(e, { k: it.kind, d: it.data });
+const ownMenu = (e, pl) => sheet(e, { k: 'own', pl });
+
+const ytUrl = (t) => {
+  const d = t.d;
+  if (t.k === 'song') return localTracks.has(d.id) ? null : 'https://music.youtube.com/watch?v=' + d.id;
+  if (t.k === 'album') return 'https://music.youtube.com/browse/' + d.browseId;
+  if (t.k === 'playlist') return 'https://music.youtube.com/playlist?list=' + d.id.replace(/^VL/, '');
+  if (t.k === 'artist') return 'https://music.youtube.com/channel/' + d.id;
+  return null;
+};
+
+// every song a target stands for, an artist's being its shuffle or radio mix
+async function targetSongs(t, mode) {
+  const d = t.d;
+  if (t.k === 'song') return [d];
+  if (t.k === 'own') return (t.pl ? t.pl.songs : liked).slice();
+  if (t.k === 'album') {
+    const a = await api('/album/' + d.browseId);
+    return a.songs.map((s) => ({ ...s, thumbnail: s.thumbnail || a.album.thumbnail, album: s.album || { name: a.album.title, id: a.album.browseId } }));
+  }
+  if (t.k === 'playlist') {
+    const all = []; let token;
+    for (let i = 0; i < 5; i++) { // shortcut: first 5 pages, upgrade if huge playlists need all of it
+      const r = await api('/playlist/' + d.id + (token ? '?token=' + encodeURIComponent(token) : ''));
+      all.push(...r.songs); token = r.continuation; if (!token) break;
+    }
+    return all;
+  }
+  const a = await api('/artist/' + d.id);
+  const ep = mode === 'radio' ? a.radioEndpoint : a.shuffleEndpoint;
+  if (ep) {
+    const r = await api('/next?' + new URLSearchParams({ ...(ep.videoId && { videoId: ep.videoId }), ...(ep.playlistId && { playlistId: ep.playlistId }), ...(ep.params && { params: ep.params }) }));
+    if (r.items.length) return r.items;
+  }
+  const first = a.sections.find((s) => s.items.some((i) => i.kind === 'song'));
+  return first ? first.items.filter((i) => i.kind === 'song').map((i) => i.data) : [];
+}
+
+async function downloadSong(song) {
+  toast('Downloading…');
+  const r = await fetch(localTracks.get(song.id)?.url || '/stream/' + encodeURIComponent(song.id));
+  if (!r.ok) throw new Error('Download failed');
+  const b = await r.blob();
+  const ext = /webm/.test(b.type) ? 'webm' : /mp4|m4a|aac/.test(b.type) ? 'm4a' : /mpeg/.test(b.type) ? 'mp3' : 'audio';
+  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(b), download: `${artistNames(song)} - ${song.title}.${ext}`.replace(/[\\/:*?"<>|]/g, '_') });
+  a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+// the cards and groups each kind of target shows, in the desktop's order
+function sheetLayout(t) {
+  const I = (act, icon, label, extra) => ({ act, icon, label, ...extra });
+  const play = [I('play', 'play', 'Play'), I('shuffle', 'shuffle', 'Shuffle')];
+  const lists = [I('next', 'playlistPlay', 'Play next'), I('queue', 'queueMusic', 'Add to queue'), I('addpl', 'playlistAdd', 'Add to a playlist')];
+  const share = ytUrl(t) ? [I('share', 'share', 'Share')] : [];
+  const d = t.d;
+  let cards, groups;
+  if (t.k === 'song') {
+    cards = [I('download', 'download', 'Download'), I('next', 'playlistPlay', 'Play next')];
+    groups = [
+      [I('addpl', 'playlistAdd', 'Add to a playlist'), ...share, ...(d.album?.id ? [I('album', 'album', 'View album')] : []), ...(d.artists?.[0]?.id ? [I('artist', 'artist', 'View artist')] : [])],
+      [I('radio', 'radio', 'Start radio'), I('queue', 'queueMusic', 'Add to queue')],
+      [...(t.pl ? [I('unlist', 'close', 'Remove from this playlist')] : []), ...(t.at != null && t.at !== P.idx ? [I('unqueue', 'close', 'Remove from queue')] : [])], // the playing song can't leave the queue from under itself
+    ];
+  } else if (t.k === 'album') {
+    cards = play; groups = [lists, [...share, ...(d.artists?.[0]?.id ? [I('artist', 'artist', 'View artist')] : [])]];
+  } else if (t.k === 'playlist') {
+    cards = play; groups = [lists, [I('radio', 'radio', 'Start radio'), ...share]];
+  } else if (t.k === 'own') {
+    cards = play; groups = [lists];
+    if (t.pl) groups.push([I('edit', 'list', 'Edit'), I('pin', 'pin', t.pl.pinned ? 'Unpin' : 'Pin'), I('delete', 'close', 'Delete', { danger: true })]);
+  } else {
+    cards = [I('shuffle', 'shuffle', 'Shuffle'), I('radio', 'radio', 'Start radio')]; groups = [share];
+  }
+  return { cards, groups: groups.filter((g) => g.length) };
+}
+
+const menuRow = (x) => `<button class="menu-item${x.danger ? ' danger' : ''}" role="menuitem" data-a="${x.act}">${ic(x.icon)}<span>${esc(x.label)}</span></button>`;
+function sheetHtml(t, page) {
+  const head = (label) => `<button class="menu-item menu-head" role="menuitem" data-a="back">${ic('arrowLeft')}<span>${esc(label)}</span></button>`;
+  if (page === 'playlists') {
+    return `<div class="menu-group">${head('Add to a playlist')}<button class="menu-item" role="menuitem" data-a="new">${ic('plus')}<span>New playlist</span></button>${playlists.map((p) => `<button class="menu-item" role="menuitem" data-pl="${esc(p.id)}">${ic('playlistAdd')}<span>${esc(p.name)}</span></button>`).join('')}</div>`;
+  }
+  if (page === 'delete') {
+    return `<div class="menu-group">${head('Delete playlist')}<div class="menu-note">Delete “${esc(t.pl.name)}”? This can't be undone.</div>${menuRow({ act: 'confirmdel', icon: 'close', label: 'Delete', danger: true })}</div>`;
+  }
+  const { cards, groups } = sheetLayout(t);
+  return `<div class="menu-primary">${cards.map(menuRow).join('')}</div>${groups.map((g) => `<div class="menu-group">${g.map(menuRow).join('')}</div>`).join('')}`;
+}
+
+async function sheetAct(t, a, plId) {
+  const d = t.d, own = t.pl;
+  const queueIt = async (end) => {
+    const s = await targetSongs(t); if (!s.length) return toast('Nothing to add');
+    if (!cur()) playList(s, 0); else { P.queue.splice(end ? P.queue.length : P.idx + 1, 0, ...s); toast(end ? 'Added to queue' : 'Playing next'); renderQueue(); }
+  };
+  if (plId) {
+    const p = playlists.find((x) => x.id === plId); if (!p) return;
+    const add = (await targetSongs(t)).filter((s) => !p.songs.some((x) => x.id === s.id));
+    p.songs.push(...add); savePlaylists(); toast('Added to ' + p.name);
+    if (location.hash === '#/pl/' + p.id) route();
+    return;
+  }
+  switch (a) {
+    case 'play': return playList(await targetSongs(t), 0);
+    case 'shuffle': return playList(shuffled(await targetSongs(t, 'shuffle')), 0);
+    case 'next': return queueIt(false);
+    case 'queue': return queueIt(true);
+    case 'radio': {
+      if (t.k === 'artist') return playList(await targetSongs(t, 'radio'), 0);
+      const s = (await targetSongs(t))[0]; return s ? playOne(s, true) : toast('Nothing to play');
+    }
+    case 'album': location.hash = '#/album/' + d.album.id; return;
+    case 'artist': location.hash = '#/artist/' + d.artists[0].id; return;
+    case 'share': {
+      const u = ytUrl(t);
+      try { await navigator.clipboard.writeText(u); toast('Link copied'); } catch { prompt('Copy this link', u); }
+      return;
+    }
+    case 'download': return downloadSong(d);
+    case 'new': return newPlaylist(await targetSongs(t));
+    case 'unlist': own && (own.songs = own.songs.filter((s) => s.id !== d.id)); savePlaylists(); toast('Removed'); if (/^#\/pl\//.test(location.hash)) route(); return;
+    case 'unqueue': {
+      if (P.queue[t.at]?.id !== d.id) return; // the queue moved on since the menu opened
+      P.queue.splice(t.at, 1); if (t.at < P.idx) P.idx--; renderQueue(); toast('Removed from queue'); return;
+    }
+    case 'edit': {
+      const n = prompt('Rename playlist', own.name); if (!n) return;
+      own.name = n.trim() || own.name; savePlaylists(); if (/^#\/(pl|library)/.test(location.hash)) route(); return;
+    }
+    case 'pin': own.pinned = !own.pinned; savePlaylists(); toast(own.pinned ? 'Pinned' : 'Unpinned'); return;
+    case 'confirmdel': {
+      playlists = playlists.filter((x) => x !== own); savePlaylists();
+      if (location.hash === '#/pl/' + own.id) location.hash = '#/library'; else if (location.hash === '#/library') route();
+      return;
+    }
+  }
+}
+
+function sheet(e, t) {
   e.stopPropagation(); closeMenu();
-  const item = (action, glyph, label) => `<button class="menu-item" role="menuitem" data-a="${action}">${ic(glyph)}<span>${esc(label)}</span></button>`;
-  const links = [
-    song.album?.id ? item('album', 'album', 'View album') : '',
-    song.artists?.[0]?.id ? item('artist', 'artist', 'View artist') : '',
-  ].join('');
+  const anchor = e.currentTarget?.getBoundingClientRect?.();
+  const at = e.type === 'contextmenu' || !anchor ? { x: e.clientX, y: e.clientY } : null;
   const scrim = el('<div class="menu-scrim"></div>');
-  const m = el(`<div class="menu" role="menu" aria-label="Song actions"><div class="menu-primary">${item('next', 'playlistPlay', 'Play next')}${item('queue', 'queueMusic', 'Add to queue')}</div><div class="menu-group">${item('radio', 'radio', 'Start radio')}${links}</div><div class="menu-group">${item('new', 'plus', 'New playlist with this')}${playlists.map((p) => `<button class="menu-item" role="menuitem" data-pl="${esc(p.id)}">${ic('playlistAdd')}<span>${esc(p.name)}</span></button>`).join('')}</div></div>`);
-  m.onclick = (ev) => {
-    const b = ev.target.closest('button'); if (!b) return; const a = b.dataset.a;
-    if (a === 'next') { P.queue.splice(P.idx + 1, 0, song); toast('Playing next'); renderQueue(); }
-    else if (a === 'queue') { P.queue.push(song); toast('Added to queue'); renderQueue(); }
-    else if (a === 'radio') playOne(song, true);
-    else if (a === 'artist') location.hash = '#/artist/' + song.artists[0].id;
-    else if (a === 'album') location.hash = '#/album/' + song.album.id;
-    else if (a === 'new') newPlaylist(song);
-    else if (b.dataset.pl) { const p = playlists.find((x) => x.id === b.dataset.pl); if (!p.songs.some((s) => s.id === song.id)) p.songs.push(song); savePlaylists(); toast('Added to ' + p.name); }
+  const m = el(`<div class="menu" role="menu" aria-label="Actions"></div>`);
+  const place = () => {
+    const b = m.getBoundingClientRect();
+    let left = at ? at.x : anchor.left < innerWidth / 2 ? anchor.left : anchor.right - b.width;
+    let top = at ? at.y + 8 : anchor.bottom + 8;
+    if (top + b.height > innerHeight - 16) top = at ? at.y - b.height - 8 : anchor.top - b.height - 8;
+    m.style.left = Math.max(16, Math.min(left, innerWidth - b.width - 16)) + 'px';
+    m.style.top = Math.max(16, Math.min(top, innerHeight - b.height - 16)) + 'px';
+  };
+  const go = (page) => { m.innerHTML = sheetHtml(t, page); menuBack = page === 'actions' ? null : () => go('actions'); place(); };
+  m.onclick = async (ev) => {
+    ev.stopPropagation(); // sub views stay open, so only actions close it
+    const b = ev.target.closest('button'); if (!b) return;
+    const a = b.dataset.a;
+    if (a === 'addpl') return go('playlists');
+    if (a === 'delete') return go('delete');
+    if (a === 'back') return go('actions');
+    closeMenu();
+    try { await sheetAct(t, a, b.dataset.pl); } catch (x) { toast(x.message); }
   };
   document.body.appendChild(scrim);
   document.body.appendChild(m);
-  const bounds = m.getBoundingClientRect();
-  const anchor = e.currentTarget.getBoundingClientRect();
-  let left = e.type === 'contextmenu' ? e.clientX : anchor.left < innerWidth / 2 ? anchor.left : anchor.right - bounds.width;
-  let top = e.type === 'contextmenu' ? e.clientY + 8 : anchor.bottom + 8;
-  if (top + bounds.height > innerHeight - 16) top = e.type === 'contextmenu' ? e.clientY - bounds.height - 8 : anchor.top - bounds.height - 8;
-  m.style.left = Math.max(16, Math.min(left, innerWidth - bounds.width - 16)) + 'px';
-  m.style.top = Math.max(16, Math.min(top, innerHeight - bounds.height - 16)) + 'px';
+  go('actions');
 }
 
 // ---------- rendering helpers ----------
@@ -492,8 +637,8 @@ function songRow(song, list, i, o = {}) {
   const r = el(`<div class="tr2" data-id="${esc(song.id)}">${o.rank ? `<div class="rank">${i + 1}</div>` : ''}${o.num ? `<div class="n">${i + 1}</div>` : ''}<div class="cv" style="${bg(song.thumbnail, 128)}"></div><div class="m"><div class="t">${esc(song.title)}${song.explicit ? ' <span class="muted" title="Explicit">🅴</span>' : ''}</div><div class="s">${esc(artistNames(song))}${song.album && o.album ? ' · ' + esc(song.album.name) : ''}</div></div><div class="acts"><button class="ib heart ${isLiked(song.id) ? 'on' : ''}" data-heart="${esc(song.id)}" aria-label="Like">${ic(isLiked(song.id) ? 'heartFilled' : 'heart')}</button><button class="ib" data-more aria-label="More options" title="More options">${ic('more')}</button></div>${o.dur && song.duration ? `<div class="d">${fmt(song.duration)}</div>` : ''}</div>`);
   r.onclick = () => (o.single ? playOne(song) : playList(list, i));
   r.querySelector('.heart').onclick = (e) => { e.stopPropagation(); toggleLike(song); };
-  r.querySelector('[data-more]').onclick = (e) => songMenu(e, song);
-  r.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, song); };
+  r.querySelector('[data-more]').onclick = (e) => songMenu(e, song, { pl: o.pl });
+  r.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, song, { pl: o.pl }); };
   return r;
 }
 function highlightRows() { document.querySelectorAll('.tr2[data-id]').forEach((r) => r.classList.toggle('cur', r.dataset.id === cur()?.id)); }
@@ -513,7 +658,7 @@ function itemCard(it) {
     if (kind === 'album' && e.target.closest('.pb')) { e.stopPropagation(); api('/album/' + d.browseId).then((a) => playList(a.songs.map((s) => ({ ...s, thumbnail: s.thumbnail || a.album.thumbnail })), 0)).catch((x) => toast(x.message)); return; }
     location.hash = itemHref(it);
   };
-  if (kind === 'song') c.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, d); };
+  c.oncontextmenu = (e) => { e.preventDefault(); itemMenu(e, it); };
   return c;
 }
 function shelf(section) {
@@ -534,7 +679,7 @@ function hero(items) {
     const d = it.data; const href = itemHref(it);
     const s = el(`<div class="slide ${i ? '' : 'on'}"><div class="bg" style="${bg(d.thumbnail, 300)}"></div><div class="shade"></div><div class="art" style="${bg(d.thumbnail, 600)}"></div><div class="txt"><div class="kick">${esc(it.kind === 'song' ? 'Song' : it.kind)}</div><h2>${esc(d.title)}</h2><p>${esc(itemSub(it).replace(/^(Album|Playlist) · /, ''))}</p><span class="btn">${ic('play')} ${it.kind === 'song' ? 'Play' : 'Open'}</span></div></div>`);
     s.onclick = () => (it.kind === 'song' ? playOne(d) : (location.hash = href));
-    if (it.kind === 'song') s.oncontextmenu = (e) => { e.preventDefault(); songMenu(e, d); };
+    s.oncontextmenu = (e) => { e.preventDefault(); itemMenu(e, it); };
     h.appendChild(s);
   });
   const dots = el('<div class="dots"></div>'); let n = 0;
@@ -834,7 +979,8 @@ const pages = {
   },
   async album(id) {
     view.innerHTML = spinner(); const a = await api('/album/' + id); const al = a.album;
-    view.innerHTML = `<div class="hd"><div class="cov" style="${bg(al.thumbnail, 500)}"></div><div><div class="k">Album${al.year ? ' · ' + al.year : ''}</div><h1>${esc(al.title)}</h1><div class="sub">${(al.artists || []).map((x) => x.id ? `<a href="#/artist/${esc(x.id)}">${esc(x.name)}</a>` : esc(x.name)).join(', ')} · ${a.songs.length} songs</div><div class="acts"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button></div></div></div><div class="rows" id="rows"></div>`;
+    view.innerHTML = `<div class="hd"><div class="cov" style="${bg(al.thumbnail, 500)}"></div><div><div class="k">Album${al.year ? ' · ' + al.year : ''}</div><h1>${esc(al.title)}</h1><div class="sub">${(al.artists || []).map((x) => x.id ? `<a href="#/artist/${esc(x.id)}">${esc(x.name)}</a>` : esc(x.name)).join(', ')} · ${a.songs.length} songs</div><div class="acts"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button><button class="btn g" id="mo" aria-label="More options">${ic('more')}</button></div></div></div><div class="rows" id="rows"></div>`;
+    $('#mo').onclick = (e) => sheet(e, { k: 'album', d: al });
     a.songs.forEach((s) => { s.thumbnail = al.thumbnail || s.thumbnail; if (!s.album) s.album = { name: al.title, id: al.browseId }; });
     a.songs.forEach((s, i) => $('#rows').appendChild(songRow(s, a.songs, i, { num: true, dur: true })));
     $('#pa').onclick = () => playList(a.songs, 0); $('#ps').onclick = () => playList(shuffled(a.songs), 0);
@@ -845,7 +991,8 @@ const pages = {
     view.innerHTML = spinner(); const a = await api('/artist/' + id); const ar = a.artist;
     const first = a.sections.find((s) => s.items.some((i) => i.kind === 'song'));
     const firstSongs = first ? first.items.filter((i) => i.kind === 'song').map((i) => i.data) : [];
-    view.innerHTML = `${a.banner ? `<div class="banner" style="${bg(a.banner, 1200)}"></div><div class="banner-t">` : '<div>'}<h1>${esc(ar.title)}</h1><div class="sub">${esc([a.monthlyListeners, a.subscribers && a.subscribers + ' subscribers'].filter(Boolean).join(' · '))}</div><div class="hd"><div class="acts"><button class="btn" id="pa">${ic('shuffle')} Shuffle</button><button class="btn g" id="pr">${ic('radio')} Radio</button></div></div></div>`;
+    view.innerHTML = `${a.banner ? `<div class="banner" style="${bg(a.banner, 1200)}"></div><div class="banner-t">` : '<div>'}<h1>${esc(ar.title)}</h1><div class="sub">${esc([a.monthlyListeners, a.subscribers && a.subscribers + ' subscribers'].filter(Boolean).join(' · '))}</div><div class="hd"><div class="acts"><button class="btn" id="pa">${ic('shuffle')} Shuffle</button><button class="btn g" id="pr">${ic('radio')} Radio</button><button class="btn g" id="mo" aria-label="More options">${ic('more')}</button></div></div></div>`;
+    $('#mo').onclick = (e) => sheet(e, { k: 'artist', d: { id, title: ar.title } });
     if (a.description) view.appendChild(el(`<p class="muted" style="max-width:720px;margin:0 0 8px">${esc(a.description.slice(0, 340))}${a.description.length > 340 ? '…' : ''}</p>`));
     const go = async (ep) => { const r = await api('/next?' + new URLSearchParams({ ...(ep?.videoId && { videoId: ep.videoId }), ...(ep?.playlistId && { playlistId: ep.playlistId }), ...(ep?.params && { params: ep.params }) })); if (r.items.length) playList(r.items, 0); else toast('Nothing to play'); };
     $('#pa').onclick = () => (a.shuffleEndpoint ? go(a.shuffleEndpoint).catch((e) => toast(e.message)) : firstSongs.length && playList(shuffled(firstSongs), 0));
@@ -855,7 +1002,8 @@ const pages = {
   },
   async playlist(id) {
     view.innerHTML = spinner(); const p = await api('/playlist/' + id); const pl = p.playlist; const all = p.songs.slice();
-    view.innerHTML = `<div class="hd"><div class="cov" style="${bg(pl.thumbnail || all[0]?.thumbnail, 500)}"></div><div><div class="k">Playlist${pl.author ? ' · ' + esc(pl.author) : ''}</div><h1>${esc(pl.title)}</h1><div class="acts"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button></div></div></div><div class="rows" id="rows"></div>`;
+    view.innerHTML = `<div class="hd"><div class="cov" style="${bg(pl.thumbnail || all[0]?.thumbnail, 500)}"></div><div><div class="k">Playlist${pl.author ? ' · ' + esc(pl.author) : ''}</div><h1>${esc(pl.title)}</h1><div class="acts"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button><button class="btn g" id="mo" aria-label="More options">${ic('more')}</button></div></div></div><div class="rows" id="rows"></div>`;
+    $('#mo').onclick = (e) => sheet(e, { k: 'playlist', d: { id, title: pl.title } });
     const rows = $('#rows'); const add = (songs, base) => songs.forEach((s, i) => rows.appendChild(songRow(s, all, base + i, { num: true, dur: true, album: true })));
     add(all, 0); $('#pa').onclick = () => playList(all, 0); $('#ps').onclick = () => playList(shuffled(all), 0);
     let token = p.continuation, busy = false;
@@ -863,8 +1011,9 @@ const pages = {
     highlightRows();
   },
   library() {
-    view.innerHTML = `<h1>Library</h1><div class="chips"><a class="chip" href="#/liked">${ic('heartFilled')} Liked songs · ${liked.length}</a>${playlists.map((p) => `<a class="chip" href="#/pl/${p.id}">${esc(p.name)} · ${p.songs.length}</a>`).join('')}<button class="chip" id="np">${ic('plus')} New playlist</button></div>`;
+    view.innerHTML = `<h1>Library</h1><div class="chips"><a class="chip" href="#/liked">${ic('heartFilled')} Liked songs · ${liked.length}</a>${pinnedFirst().map((p) => `<a class="chip" data-pl="${esc(p.id)}" href="#/pl/${p.id}">${esc(p.name)} · ${p.songs.length}</a>`).join('')}<button class="chip" id="np">${ic('plus')} New playlist</button></div>`;
     $('#np').onclick = () => { newPlaylist(); pages.library(); };
+    view.querySelectorAll('.chip[data-pl]').forEach((a) => { a.oncontextmenu = (e) => { e.preventDefault(); ownMenu(e, playlists.find((x) => x.id === a.dataset.pl)); }; });
     const recent = store.get('recent', []); if (recent.length) view.appendChild(shelf({ title: 'Recently played', items: recent.map((d) => ({ kind: 'song', data: d })) }));
     highlightRows();
   },
@@ -873,8 +1022,9 @@ const pages = {
   settings(category) { renderSettings(category); },
 };
 function localList(title, songs, pl) {
-  view.innerHTML = `<h1>${esc(title)}</h1><p class="sub">${songs.length} songs · saved in this browser</p><div class="acts" style="display:flex;gap:8px;margin:14px 0 18px"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button>${pl ? '<button class="btn g" id="rn">Rename</button><button class="btn g" id="dl">Delete</button>' : ''}</div><div class="rows" id="rows"></div>`;
-  songs.forEach((s, i) => { const r = songRow(s, songs, i, { num: true, dur: true, album: true }); if (pl) { const x = el(`<button class="ib" aria-label="Remove from playlist">${ic('close')}</button>`); x.onclick = (e) => { e.stopPropagation(); pl.songs.splice(i, 1); savePlaylists(); localList(title, pl.songs, pl); }; r.querySelector('.acts').appendChild(x); } $('#rows').appendChild(r); });
+  view.innerHTML = `<h1>${esc(title)}</h1><p class="sub">${songs.length} songs · saved in this browser</p><div class="acts" style="display:flex;gap:8px;margin:14px 0 18px"><button class="btn" id="pa">${ic('play')} Play</button><button class="btn g" id="ps">${ic('shuffle')} Shuffle</button>${pl ? '<button class="btn g" id="rn">Rename</button><button class="btn g" id="dl">Delete</button>' : ''}<button class="btn g" id="mo" aria-label="More options">${ic('more')}</button></div><div class="rows" id="rows"></div>`;
+  songs.forEach((s, i) => { const r = songRow(s, songs, i, { num: true, dur: true, album: true, pl }); if (pl) { const x = el(`<button class="ib" aria-label="Remove from playlist">${ic('close')}</button>`); x.onclick = (e) => { e.stopPropagation(); pl.songs.splice(i, 1); savePlaylists(); localList(title, pl.songs, pl); }; r.querySelector('.acts').appendChild(x); } $('#rows').appendChild(r); });
+  $('#mo').onclick = (e) => ownMenu(e, pl);
   $('#pa').onclick = () => songs.length && playList(songs, 0); $('#ps').onclick = () => songs.length && playList(shuffled(songs), 0);
   if (pl) { $('#rn').onclick = () => { const n = prompt('Rename playlist', pl.name); if (n) { pl.name = n; savePlaylists(); localList(n, pl.songs, pl); } }; $('#dl').onclick = () => { if (confirm('Delete “' + pl.name + '”?')) { playlists = playlists.filter((x) => x !== pl); savePlaylists(); location.hash = '#/library'; } }; }
   highlightRows();
