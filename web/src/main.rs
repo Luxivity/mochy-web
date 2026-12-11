@@ -96,8 +96,8 @@ async fn main() {
     let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await.expect("bind");
     println!("Mochy Web listening on http://{addr}  (Ctrl+C to quit)");
-    // double-clicking the exe opens the player, servers set MOCHY_NO_BROWSER=1
-    if std::env::var("MOCHY_NO_BROWSER").is_err() && host == "127.0.0.1" {
+    // double-clicking the exe opens the player; headless servers (no desktop GUI) or MOCHY_NO_BROWSER=1 skip it
+    if std::env::var("MOCHY_NO_BROWSER").is_err() && host == "127.0.0.1" && has_desktop_gui() {
         let _ = open::that(format!("http://127.0.0.1:{port}"));
     }
     axum::serve(listener, app)
@@ -359,9 +359,30 @@ async fn img(State(a): State<App>, Query(q): Query<ImgQ>) -> Response {
     }
 }
 
+// Windows and macOS always have a desktop; on Linux/BSD a GUI session exports DISPLAY (X11) or WAYLAND_DISPLAY, a headless server has neither
+fn has_desktop_gui() -> bool {
+    if cfg!(any(windows, target_os = "macos")) {
+        return true;
+    }
+    session_has_display(std::env::var_os("DISPLAY"), std::env::var_os("WAYLAND_DISPLAY"))
+}
+
+fn session_has_display(x11: Option<std::ffi::OsString>, wayland: Option<std::ffi::OsString>) -> bool {
+    [x11, wayland].iter().flatten().any(|v| !v.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::lyrics_providers;
+    use super::{lyrics_providers, session_has_display};
+
+    #[test]
+    fn display_detection_needs_a_non_empty_display_var() {
+        assert!(!session_has_display(None, None));
+        assert!(!session_has_display(Some("".into()), None));
+        assert!(session_has_display(Some(":0".into()), None));
+        assert!(session_has_display(None, Some("wayland-0".into())));
+    }
+
     use mochy_core::lyrics::models::LyricsProvider;
 
     #[test]

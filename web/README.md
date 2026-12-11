@@ -27,7 +27,7 @@ Open Settings from the navigation rail. Browser settings include playback, EQ, l
 Device pairing, desktop profiles, local folder scanning, Discord Rich Presence, Last.fm/ListenBrainz scrobbling, remote modules, native animated artwork/video, and desktop update controls require native desktop services and are not available in a browser. Settings mark these limits rather than storing credentials or showing nonfunctional controls.
 
 ## Settings (environment variables)
-`PORT` (8080), `HOST` (127.0.0.1; the Docker setup uses 0.0.0.0), `MOCHY_PASSWORD` (empty = open to everyone), `MOCHY_USER` (mochy), `MOCHY_NO_BROWSER` (set to skip opening the browser), `MOCHY_STATIC` (serve files from a folder instead of the baked-in ones).
+`PORT` (8080), `HOST` (127.0.0.1; the Docker setup uses 0.0.0.0), `MOCHY_PASSWORD` (empty = open to everyone), `MOCHY_USER` (mochy), `MOCHY_NO_BROWSER` (set to skip opening the browser; it is also skipped automatically on Linux when no desktop GUI is detected, i.e. neither `DISPLAY` nor `WAYLAND_DISPLAY` is set), `MOCHY_STATIC` (serve files from a folder instead of the baked-in ones).
 
 ## Notes
 - It needs a real server, not static hosting (GitHub Pages, Netlify): the server fetches and relays the audio.
