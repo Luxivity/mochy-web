@@ -412,7 +412,7 @@ function setFullTab(t) {
   $('#f-tab-lyrics').classList.toggle('on', t === 'lyrics'); $('#f-tab-queue').classList.toggle('on', t === 'queue');
   renderQueue(); tickLyrics(true);
 }
-const tabBtn = (t) => () => { const f = $('#full'); if (matchMedia('(max-width:820px)').matches && fullTab === t && f.classList.contains('show-right')) return f.classList.remove('show-right'); setFullTab(t); f.classList.add('show-right'); };
+const tabBtn = (t) => () => { const f = $('#full'); if (matchMedia('(max-width:820px),(hover:none) and (pointer:coarse)').matches && fullTab === t && f.classList.contains('show-right')) return f.classList.remove('show-right'); setFullTab(t); f.classList.add('show-right'); };
 $('#f-tab-lyrics').onclick = tabBtn('lyrics'); $('#f-tab-queue').onclick = tabBtn('queue');
 $('#f-close').onclick = closeFull;
 $('#f-fs').onclick = () => { if (document.fullscreenElement) document.exitFullscreen(); else $('#full').requestFullscreen?.().catch(() => {}); };
